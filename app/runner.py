@@ -74,7 +74,7 @@ class Runner:
             "headers": ["x-perimeter-x", "px-captcha", "perimeterx"]
         },
         "DiamWall": {
-            "status_codes": {513},
+            "status_codes": {513, 517},
             "body": ["diamwall", "verifying your browser"],
             "server_header": "diamwall"
         }
@@ -89,7 +89,7 @@ class Runner:
     ]
 
     # Status codes commonly used for bot protection
-    BOT_PROTECTION_STATUS_CODES = {403, 429, 503, 513}
+    BOT_PROTECTION_STATUS_CODES = {403, 429, 503, 513, 517}
 
     def __init__(self, data_dir: str = "data"):
         self.session = requests.Session()

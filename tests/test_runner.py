@@ -308,6 +308,63 @@ class TestRunner:
         assert result.domain_status == DomainStatus.PROTECTED
         assert result.protection_type == "DDoS-Guard"
 
+    def test_diamwall_517_protection_type_detected(self, runner):
+        """DiamWall serves HTTP 517 'Access Denied' to non-browser checks."""
+        domain = DomainConfig(
+            id="test.site",
+            url="https://example.com",
+            expect=ExpectConfig(http_status=200)
+        )
+
+        mock_response = Mock()
+        mock_response.status_code = 517
+        mock_response.content = b"<title>Access Denied | DiamWall</title>"
+        mock_response.headers = {'Server': 'openresty'}
+
+        with patch.object(runner.session, 'get', return_value=mock_response):
+            result = runner.check(domain)
+
+        assert result.domain_status == DomainStatus.PROTECTED
+        assert result.http_status == 517
+        assert result.protection_type == "DiamWall"
+
+    def test_517_with_generic_access_denied_is_protected(self, runner):
+        """A 517 with a generic bot indicator is PROTECTED even without a signature."""
+        domain = DomainConfig(
+            id="test.site",
+            url="https://example.com",
+            expect=ExpectConfig(http_status=200)
+        )
+
+        mock_response = Mock()
+        mock_response.status_code = 517
+        mock_response.content = b"Access Denied"
+        mock_response.headers = {}
+
+        with patch.object(runner.session, 'get', return_value=mock_response):
+            result = runner.check(domain)
+
+        assert result.domain_status == DomainStatus.PROTECTED
+
+    def test_517_without_bot_indicators_is_down(self, runner):
+        """517 pages with no protection indicators must still be DOWN."""
+        domain = DomainConfig(
+            id="test.site",
+            url="https://example.com",
+            expect=ExpectConfig(http_status=200)
+        )
+
+        mock_response = Mock()
+        mock_response.status_code = 517
+        mock_response.content = b"Something went wrong"
+        mock_response.headers = {}
+
+        with patch.object(runner.session, 'get', return_value=mock_response):
+            result = runner.check(domain)
+
+        assert result.domain_status == DomainStatus.DOWN
+        assert result.failure_type == FailureType.HTTP_ERROR
+
     def test_protection_type_in_protected_result(self, runner):
         """Test that protection type is included in PROTECTED status results."""
         domain = DomainConfig(
