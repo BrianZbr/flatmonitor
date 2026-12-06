@@ -167,3 +167,63 @@ class TestScheduler:
         assert jobs_added == 2
         for domain_id in scheduler.next_run:
             assert scheduler.next_run[domain_id] == 1180.0
+
+    def test_first_check_immediate_then_bucket_aligned(self, job_queue):
+        domains = [
+            DomainConfig(
+                id="bucket.site",
+                url="https://example.com",
+                interval_seconds=300,
+            )
+        ]
+
+        with patch("app.scheduler.time.time", return_value=1000.0):
+            scheduler = Scheduler(domains, bucket_seconds=300)
+            jobs_added = scheduler.tick(job_queue)
+
+        assert jobs_added == 1
+        assert scheduler.next_run["bucket.site"] == 1210.0
+
+        while not job_queue.empty():
+            job_queue.get()
+
+        with patch("app.scheduler.time.time", return_value=1210.0):
+            jobs_added = scheduler.tick(job_queue)
+
+        assert jobs_added == 1
+        assert scheduler.next_run["bucket.site"] == 1510.0
+
+    def test_bucket_alignment_staggers_domains(self, job_queue):
+        domains = [
+            DomainConfig(id="a.site", url="https://a.example.com", interval_seconds=300),
+            DomainConfig(id="b.site", url="https://b.example.com", interval_seconds=300),
+        ]
+
+        with patch("app.scheduler.time.time", return_value=1000.0):
+            scheduler = Scheduler(domains, bucket_seconds=300)
+            scheduler.tick(job_queue)
+
+        assert scheduler.next_run["a.site"] == 1210.0
+        assert scheduler.next_run["b.site"] == 1220.0
+
+    def test_shorter_interval_not_bucket_aligned(self, job_queue):
+        domains = [
+            DomainConfig(id="fast.site", url="https://example.com", interval_seconds=60)
+        ]
+
+        with patch("app.scheduler.time.time", return_value=1000.0):
+            scheduler = Scheduler(domains, bucket_seconds=300)
+            scheduler.tick(job_queue)
+
+        assert scheduler.next_run["fast.site"] == 1060.0
+
+    def test_bucket_alignment_disabled_without_bucket_size(self, job_queue):
+        domains = [
+            DomainConfig(id="bucket.site", url="https://example.com", interval_seconds=300)
+        ]
+
+        with patch("app.scheduler.time.time", return_value=1000.0):
+            scheduler = Scheduler(domains)
+            scheduler.tick(job_queue)
+
+        assert scheduler.next_run["bucket.site"] == 1300.0

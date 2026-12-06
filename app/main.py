@@ -151,7 +151,10 @@ class FlatMonitor:
         )
 
         # Initialize scheduler with loaded domains
-        self.scheduler = Scheduler(self.config_loader.domains)
+        self.scheduler = Scheduler(
+            self.config_loader.domains,
+            bucket_seconds=self.aggregator.bucket_minutes * 60,
+        )
 
         # Start worker threads
         self.running = True
