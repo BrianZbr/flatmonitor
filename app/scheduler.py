@@ -32,18 +32,30 @@ class Scheduler:
         """
         Check for domains that are due and add them to the job queue.
         Returns the number of jobs added.
+
+        Next runs advance from the scheduled time rather than from the late
+        tick. This keeps a slow main loop (dashboard rebuilds, uploads) from
+        accumulating permanent drift.
         """
         now = time.time()
         jobs_added = 0
 
         for domain in self.domains:
-            if now >= self.next_run[domain.id]:
-                # Add to queue
-                job_queue.put(domain)
-                jobs_added += 1
+            due = self.next_run[domain.id]
+            if now < due:
+                continue
 
-                # Schedule next run
-                self.next_run[domain.id] = now + domain.interval_seconds
+            job_queue.put(domain)
+            jobs_added += 1
+
+            interval = domain.interval_seconds
+            due += interval
+            if due <= now:
+                # The tick was delayed past one or more intervals. Skip the
+                # missed slots instead of enqueueing a burst of catch-up jobs.
+                missed = int((now - due) // interval) + 1
+                due += missed * interval
+            self.next_run[domain.id] = due
 
         return jobs_added
 
