@@ -125,16 +125,33 @@ class TestFilesystemBackend:
             assert not stale.parent.parent.exists()
             assert (out_dir / "logs" / "archive" / "2024-02" / "site" / "www.log").exists()
 
-    def test_upload_logs_prunes_all_months_when_archive_dir_gone(self):
+    def test_upload_logs_keeps_public_months_when_archive_dir_gone(self, caplog):
+        """A missing data/archive (bad mount, wrong data/) must not wipe the
+        public archive; pruning is skipped and a warning is logged."""
         with tempfile.TemporaryDirectory() as tmpdir:
             data_dir = Path(tmpdir) / "data"
             out_dir = Path(tmpdir) / "public"
-            stale = self._write_log(out_dir / "logs" / "archive" / "2024-01" / "site" / "www.log", "old")
+            kept = self._write_log(out_dir / "logs" / "archive" / "2024-01" / "site" / "www.log", "old")
+            backend = FilesystemBackend(str(out_dir))
+
+            with caplog.at_level("WARNING", logger="app.storage_backends"):
+                backend.upload_logs(data_dir)
+
+            assert kept.exists()
+            assert "Skipping public archive prune" in caplog.text
+
+    def test_upload_logs_keeps_public_months_when_archive_dir_empty(self):
+        """Same guard when data/archive exists but holds no month dirs."""
+        with tempfile.TemporaryDirectory() as tmpdir:
+            data_dir = Path(tmpdir) / "data"
+            (data_dir / "archive").mkdir(parents=True)
+            out_dir = Path(tmpdir) / "public"
+            kept = self._write_log(out_dir / "logs" / "archive" / "2024-01" / "site" / "www.log", "old")
             backend = FilesystemBackend(str(out_dir))
 
             backend.upload_logs(data_dir)
 
-            assert not stale.exists()
+            assert kept.exists()
 
 
 @pytest.mark.unit

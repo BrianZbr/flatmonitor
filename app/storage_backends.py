@@ -127,11 +127,26 @@ class FilesystemBackend(StorageBackend):
         public_archive_dir = self.output_dir / "logs" / "archive"
         # Drop public copies of months that Storage.cleanup() removed from
         # data/archive, so retention_days also bounds the served output.
+        # Guard: if the source archive is missing or has no month dirs, skip
+        # pruning entirely -- a bad mount or a data/ pointed at the wrong
+        # place must not wipe the public archive on one rebuild.
+        source_months = (
+            {month_dir.name for month_dir in archive_dir.iterdir() if month_dir.is_dir()}
+            if archive_dir.is_dir() else set()
+        )
         if public_archive_dir.exists():
-            for public_month_dir in public_archive_dir.iterdir():
-                if public_month_dir.is_dir() and not (archive_dir / public_month_dir.name).is_dir():
-                    shutil.rmtree(public_month_dir)
-                    logging.getLogger(__name__).info(f"Pruned public archive: {public_month_dir.name}")
+            public_month_dirs = [d for d in public_archive_dir.iterdir() if d.is_dir()]
+            if not source_months:
+                if public_month_dirs:
+                    logging.getLogger(__name__).warning(
+                        f"Skipping public archive prune: {archive_dir} is missing or empty, "
+                        f"keeping {len(public_month_dirs)} public month(s)"
+                    )
+            else:
+                for public_month_dir in public_month_dirs:
+                    if public_month_dir.name not in source_months:
+                        shutil.rmtree(public_month_dir)
+                        logging.getLogger(__name__).info(f"Pruned public archive: {public_month_dir.name}")
         if archive_dir.exists():
             public_archive_dir.mkdir(parents=True, exist_ok=True)
             
