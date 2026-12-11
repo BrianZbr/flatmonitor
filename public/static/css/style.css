@@ -328,6 +328,7 @@ header {
     border: 1px solid var(--border-default);
     border-radius: 6px;
     padding: 0.75rem;
+    min-width: 0;
 }
 
 .site-card-header {
@@ -926,7 +927,7 @@ header {
 
 @media (max-width: 900px) {
     .site-grid {
-        grid-template-columns: 1fr;
+        grid-template-columns: minmax(0, 1fr);
     }
 }
 
@@ -953,6 +954,11 @@ header {
         height: 16px;
     }
 
+    .timeline span,
+    .mini-timeline span {
+        min-width: 0;
+    }
+
     .site-summary {
         gap: 0.5rem;
         font-size: 0.75rem;
@@ -977,5 +983,29 @@ header {
     .domain-table th:nth-child(4),
     .domain-table td:nth-child(4) {
         display: none;
+    }
+
+    .domain-left-group {
+        gap: 0.5rem;
+    }
+
+    .domain-item-dense .mini-timeline-inline {
+        min-width: 0;
+        gap: 0;
+    }
+
+    .domain-item-dense .mini-timeline-inline span {
+        min-width: 0;
+    }
+
+    .domain-item-dense .status-col {
+        flex: 0 0 auto;
+        width: auto;
+    }
+}
+
+@media (max-width: 360px) {
+    .domain-item-dense .domain-link {
+        max-width: 84px;
     }
 }
