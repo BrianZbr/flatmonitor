@@ -6,7 +6,7 @@ Tests job scheduling, queue management
 import pytest
 import time
 from queue import Queue
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from app.scheduler import Scheduler
 from app.models import DomainConfig
@@ -127,3 +127,103 @@ class TestScheduler:
         # Next run times should have been updated
         for domain_id in scheduler.next_run:
             assert scheduler.next_run[domain_id] > original_next_run[domain_id]
+
+    def test_late_tick_anchors_to_scheduled_time(self, scheduler, job_queue):
+        """A late tick advances from the due time, not from the current time."""
+        for domain_id in scheduler.next_run:
+            scheduler.next_run[domain_id] = 1000.0
+
+        with patch("app.scheduler.time.time", return_value=1020.0):
+            jobs_added = scheduler.tick(job_queue)
+
+        assert jobs_added == 2
+        for domain_id in scheduler.next_run:
+            assert scheduler.next_run[domain_id] == 1060.0
+
+    def test_late_ticks_do_not_accumulate_drift(self, scheduler, job_queue):
+        for domain_id in scheduler.next_run:
+            scheduler.next_run[domain_id] = 1000.0
+
+        with patch("app.scheduler.time.time", return_value=1020.0):
+            scheduler.tick(job_queue)
+        while not job_queue.empty():
+            job_queue.get()
+
+        with patch("app.scheduler.time.time", return_value=1065.0):
+            jobs_added = scheduler.tick(job_queue)
+
+        assert jobs_added == 2
+        for domain_id in scheduler.next_run:
+            assert scheduler.next_run[domain_id] == 1120.0
+
+    def test_long_stall_skips_missed_slots(self, scheduler, job_queue):
+        for domain_id in scheduler.next_run:
+            scheduler.next_run[domain_id] = 1000.0
+
+        # 130s after a 60s slot: 1060 and 1120 are missed, next is 1180.
+        with patch("app.scheduler.time.time", return_value=1130.0):
+            jobs_added = scheduler.tick(job_queue)
+
+        assert jobs_added == 2
+        for domain_id in scheduler.next_run:
+            assert scheduler.next_run[domain_id] == 1180.0
+
+    def test_first_check_immediate_then_bucket_aligned(self, job_queue):
+        domains = [
+            DomainConfig(
+                id="bucket.site",
+                url="https://example.com",
+                interval_seconds=300,
+            )
+        ]
+
+        with patch("app.scheduler.time.time", return_value=1000.0):
+            scheduler = Scheduler(domains, bucket_seconds=300)
+            jobs_added = scheduler.tick(job_queue)
+
+        assert jobs_added == 1
+        assert scheduler.next_run["bucket.site"] == 1210.0
+
+        while not job_queue.empty():
+            job_queue.get()
+
+        with patch("app.scheduler.time.time", return_value=1210.0):
+            jobs_added = scheduler.tick(job_queue)
+
+        assert jobs_added == 1
+        assert scheduler.next_run["bucket.site"] == 1510.0
+
+    def test_bucket_alignment_staggers_domains(self, job_queue):
+        domains = [
+            DomainConfig(id="a.site", url="https://a.example.com", interval_seconds=300),
+            DomainConfig(id="b.site", url="https://b.example.com", interval_seconds=300),
+        ]
+
+        with patch("app.scheduler.time.time", return_value=1000.0):
+            scheduler = Scheduler(domains, bucket_seconds=300)
+            scheduler.tick(job_queue)
+
+        assert scheduler.next_run["a.site"] == 1210.0
+        assert scheduler.next_run["b.site"] == 1220.0
+
+    def test_shorter_interval_not_bucket_aligned(self, job_queue):
+        domains = [
+            DomainConfig(id="fast.site", url="https://example.com", interval_seconds=60)
+        ]
+
+        with patch("app.scheduler.time.time", return_value=1000.0):
+            scheduler = Scheduler(domains, bucket_seconds=300)
+            scheduler.tick(job_queue)
+
+        assert scheduler.next_run["fast.site"] == 1060.0
+
+    def test_bucket_alignment_disabled_without_bucket_size(self, job_queue):
+        domains = [
+            DomainConfig(id="bucket.site", url="https://example.com", interval_seconds=300)
+        ]
+
+        with patch("app.scheduler.time.time", return_value=1000.0):
+            scheduler = Scheduler(domains)
+            scheduler.tick(job_queue)
+
+        assert scheduler.next_run["bucket.site"] == 1300.0
