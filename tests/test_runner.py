@@ -592,3 +592,99 @@ class TestDomainNameExtraction:
             domain_name = domain.id
         assert domain_name == "example.com"
         assert domain_name != "com"  # Old buggy behavior
+
+
+class TestEmptyResponseClassification:
+    """HTTP 200 with a BOM/whitespace-only body is DOWN/empty_response."""
+
+    @pytest.fixture
+    def runner(self):
+        return Runner()
+
+    def _run(self, runner, domain, status=200, content=b"", headers=None):
+        response = Mock()
+        response.status_code = status
+        response.content = content
+        response.headers = headers or {}
+        with patch.object(runner.session, 'get', return_value=response), \
+             patch.object(runner, '_get_cert_expiry', return_value=None):
+            return runner.check(domain)
+
+    def test_cloudflare_bom_only_is_empty_response(self, runner):
+        """Cloudflare headers must not mask a BOM-only origin body."""
+        domain = DomainConfig(
+            id="libgen.gl",
+            url="https://libgen.gl",
+            expected_bot_protection=ExpectedBotProtection(status_code=200, indicator="cloudflare"),
+            expect=ExpectConfig(http_status=200),
+        )
+        result = self._run(
+            runner, domain, content=b"\xef\xbb\xbf", headers={"server": "cloudflare"}
+        )
+        assert result.domain_status == DomainStatus.DOWN
+        assert result.failure_type == FailureType.EMPTY_RESPONSE
+        assert result.http_status == 200
+
+    def test_nginx_bom_only_is_empty_response(self, runner):
+        domain = DomainConfig(
+            id="libgen.bz",
+            url="https://libgen.bz",
+            expect=ExpectConfig(http_status=200, body_contains="Library Genesis"),
+        )
+        result = self._run(
+            runner, domain, content=b"\xef\xbb\xbf", headers={"server": "nginx"}
+        )
+        assert result.domain_status == DomainStatus.DOWN
+        assert result.failure_type == FailureType.EMPTY_RESPONSE
+
+    def test_whitespace_only_is_empty_response(self, runner):
+        domain = DomainConfig(
+            id="libgen.li",
+            url="https://libgen.li",
+            expect=ExpectConfig(http_status=200, body_contains="Library Genesis"),
+        )
+        result = self._run(
+            runner, domain, content=b"  \n\t\r\n", headers={"server": "nginx"}
+        )
+        assert result.domain_status == DomainStatus.DOWN
+        assert result.failure_type == FailureType.EMPTY_RESPONSE
+
+    def test_cloudflare_non_empty_challenge_stays_protected(self, runner):
+        """A non-empty Cloudflare challenge is still PROTECTED."""
+        domain = DomainConfig(
+            id="libgen.gl",
+            url="https://libgen.gl",
+            expected_bot_protection=ExpectedBotProtection(status_code=200, indicator="cloudflare"),
+            expect=ExpectConfig(http_status=200),
+        )
+        body = b"<html><title>Just a moment...</title> checking your browser</html>"
+        result = self._run(
+            runner, domain, content=body, headers={"server": "cloudflare"}
+        )
+        assert result.domain_status == DomainStatus.PROTECTED
+
+    def test_body_contains_found_is_up(self, runner):
+        domain = DomainConfig(
+            id="libgen.bz",
+            url="https://libgen.bz",
+            expect=ExpectConfig(http_status=200, body_contains="Library Genesis"),
+        )
+        result = self._run(
+            runner, domain, content=b"<title>Library Genesis</title>", headers={"server": "nginx"}
+        )
+        assert result.domain_status == DomainStatus.UP
+
+    def test_non_empty_mismatch_is_content_mismatch(self, runner):
+        domain = DomainConfig(
+            id="libgen.vg",
+            url="https://libgen.vg",
+            expect=ExpectConfig(http_status=200, body_contains="Library Genesis"),
+        )
+        result = self._run(
+            runner,
+            domain,
+            content=b"<html>Some other site</html>",
+            headers={"server": "nginx"},
+        )
+        assert result.domain_status == DomainStatus.DOWN
+        assert result.failure_type == FailureType.CONTENT_MISMATCH
