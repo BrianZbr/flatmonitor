@@ -54,6 +54,7 @@ class FailureType(str, Enum):
     SSL_ERROR = "ssl_error"
     HTTP_ERROR = "http_error"
     CONTENT_MISMATCH = "content_mismatch"
+    EMPTY_RESPONSE = "empty_response"
     UNEXPECTED_REDIRECT = "unexpected_redirect"
     LATENCY_HIGH = "latency_high"
     UNKNOWN = "unknown"

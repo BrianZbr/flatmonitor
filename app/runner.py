@@ -138,11 +138,13 @@ class Runner:
         Perform HTTP check with classification priority:
         1. TIMEOUT: If request duration exceeds timeout
         2. Detect bot protection (informational - always logged)
-        3. UP: If body_contains configured and found (site is functional, regardless of protection)
-        4. DOWN: If http_status != expected
-        5. DOWN: If body_contains configured but not found
-        6. PROTECTED/BOT_DETECTED: If bot indicators found (when no content check)
-        7. UP: Success
+        3. DOWN: HTTP 200 with an empty body after stripping BOM/whitespace (empty_response)
+        4. PROTECTED: If bot indicators found (non-empty response)
+        5. UP: If body_contains configured and found
+        6. DOWN: If body_contains configured but not found (content_mismatch)
+        7. DOWN: If http_status != expected (http_error)
+        8. DEGRADED: If latency exceeds threshold (no body_contains)
+        9. UP: Success
         """
         start_time = time.time()
         timeout_seconds = domain.timeout
@@ -184,7 +186,23 @@ class Runner:
                     f"status_code={response.status_code}"
                 )
 
-            # 3. Bot Protection Site: Always show PROTECTED (green)
+            # 3. Empty Response: HTTP 200 with no visible content (BOM/whitespace
+            # only) is not a live page. Checked before PROTECTED so bot-protection
+            # headers or expected_bot_protection cannot mask an empty origin body.
+            if response.status_code == 200 and not content.replace('\ufeff', '').strip():
+                logger.info(
+                    f"[EMPTY] {domain.id}: 200 with empty body after BOM/whitespace strip"
+                )
+                return Result.create(
+                    domain=domain,
+                    status=DomainStatus.DOWN,
+                    http_status=response.status_code,
+                    latency_ms=latency_ms,
+                    failure_type=FailureType.EMPTY_RESPONSE,
+                    protection_type=protection_type
+                )
+
+            # 4. Bot Protection Site: Always show PROTECTED (green)
             # Content checks are skipped for protected sites (they serve protection pages, not site content)
             if bot_detected:
                 # Fetch cert expiry for HTTPS protected sites
@@ -198,7 +216,7 @@ class Runner:
                     protection_type=protection_type
                 )
 
-            # 4. Content Check (only for non-protected sites)
+            # 5. Content Check (only for non-protected sites)
             if domain.expect.body_contains:
                 content_found = domain.expect.body_contains in content
                 logger.info(
@@ -228,7 +246,7 @@ class Runner:
                         protection_type=protection_type
                     )
 
-            # 5. Status Check (when no content check configured)
+            # 6. Status Check (when no content check configured)
             if response.status_code != domain.expect.http_status:
                 return Result.create(
                     domain=domain,
@@ -239,7 +257,7 @@ class Runner:
                     protection_type=protection_type
                 )
 
-            # 6. Latency Check (for sites without content validation)
+            # 7. Latency Check (for sites without content validation)
             # Flag as DEGRADED if latency exceeds threshold and no body_contains configured
             LATENCY_THRESHOLD_MS = 3000
             if not domain.expect.body_contains and latency_ms > LATENCY_THRESHOLD_MS:
@@ -257,7 +275,7 @@ class Runner:
                     protection_type=protection_type
                 )
 
-            # 7. Success - fetch cert expiry for HTTPS domains
+            # 8. Success - fetch cert expiry for HTTPS domains
             self._get_cert_expiry(domain.url, domain.site_id, domain_name)
             return Result.create(
                 domain=domain,
