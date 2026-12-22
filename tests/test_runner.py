@@ -15,6 +15,27 @@ from app.models import CONNECTION_BLOCKED_PROTECTION
 class TestRunner:
     """Tests for Runner class."""
 
+    @pytest.mark.parametrize("headers, body, expected", [
+        ({"Server": "ddos-guard"}, b"The end of Anna's Archive.", DomainStatus.DOWN),
+        ({"Server": "ddos-guard"}, b"Library home", DomainStatus.UP),
+        ({"Server": "ddos-guard"}, b"Checking your browser", DomainStatus.PROTECTED),
+        ({"Server": "cloudflare", "CF-Ray": "123"}, b"Site closed", DomainStatus.DOWN),
+        ({"CF-Mitigated": "challenge"}, b"Interstitial", DomainStatus.PROTECTED),
+    ])
+    def test_proxied_200_content(self, runner, headers, body, expected):
+        domain = DomainConfig(
+            id="test.site", url="https://example.com",
+            expect=ExpectConfig(http_status=200, body_contains="Library home"),
+        )
+        response = Mock(status_code=200, headers=headers, content=body)
+        with patch.object(runner.session, "get", return_value=response), \
+                patch.object(runner, "_get_cert_expiry"):
+            result = runner.check(domain)
+        assert result.domain_status == expected
+        if expected == DomainStatus.DOWN:
+            assert result.failure_type == FailureType.CONTENT_MISMATCH
+
+
     @pytest.fixture
     def runner(self):
         return Runner()

@@ -378,12 +378,14 @@ class Runner:
             status_code = response.status_code
             server = headers_lower.get('server', '')
 
-            # PHASE 1: Check headers first (most reliable indicator)
+            # A CDN can serve ordinary pages and shutdown notices with the same
+            # headers. On HTTP 200 require a challenge signal or a body match.
+            if status_code == 200 and headers_lower.get("cf-mitigated") == "challenge":
+                return "Cloudflare"
             for protection_name, pattern in self.BOT_PROTECTION_PATTERNS.items():
                 status_codes = pattern.get("status_codes", set())
                 
-                # Skip if status code doesn't match and isn't 200 (interstitial)
-                if status_codes and status_code not in status_codes and status_code != 200:
+                if status_code == 200 or (status_codes and status_code not in status_codes):
                     continue
 
                 # Check server header first (most reliable)
