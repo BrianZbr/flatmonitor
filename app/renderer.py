@@ -143,8 +143,8 @@ class Renderer:
         return views
 
     def _count_views(self, views: List[Dict]) -> Dict:
-        counts = {"total": len(views), "up": 0, "protected": 0, "down": 0,
-                  "timeout": 0, "unknown": 0, "collecting": 0}
+        counts = {"total": len(views), "up": 0, "protected": 0, "degraded": 0,
+                  "down": 0, "timeout": 0, "unknown": 0, "collecting": 0}
         for view in views:
             if view.get("collecting"):
                 counts["collecting"] += 1
@@ -154,18 +154,20 @@ class Renderer:
                 counts["up"] += 1
             elif status == DomainStatus.PROTECTED:
                 counts["protected"] += 1
+            elif status == DomainStatus.DEGRADED:
+                counts["degraded"] += 1
             elif status == DomainStatus.DOWN:
                 counts["down"] += 1
             elif status == DomainStatus.TIMEOUT:
                 counts["timeout"] += 1
-            else:
+            elif status == DomainStatus.UNKNOWN:
                 counts["unknown"] += 1
         return counts
 
     def _counts_label(self, counts: Dict) -> str:
         parts = [f"{counts['total']} domain{'s' if counts['total'] != 1 else ''}"]
-        for key, label in (("up", "UP"), ("protected", "PROTECTED"), ("down", "DOWN"),
-                           ("timeout", "TIMEOUT"), ("unknown", "UNKNOWN"),
+        for key, label in (("up", "UP"), ("protected", "PROTECTED"), ("degraded", "DEGRADED"),
+                           ("down", "DOWN"), ("timeout", "TIMEOUT"), ("unknown", "UNKNOWN"),
                            ("collecting", "COLLECTING")):
             if counts.get(key):
                 parts.append(f"{counts[key]} {label}")
@@ -258,6 +260,7 @@ class Renderer:
                 "domain_count": counts["total"],
                 "up_count": counts["up"],
                 "protected_count": counts["protected"],
+                "degraded_count": counts["degraded"],
                 "down_count": counts["down"],
                 "timeout_count": counts["timeout"],
                 "unknown_count": counts["unknown"],

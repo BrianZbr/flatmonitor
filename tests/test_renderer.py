@@ -752,6 +752,12 @@ http.get('http://127.0.0.1:8081/logs/test/example.com.log', (res) => {
                             "link_disabled": False,
                             "last_check": {"timestamp": now.isoformat(), "http_status": 503, "latency_ms": 200}
                         },
+                        "domain.degraded": {
+                            "status": DomainStatus.DEGRADED,
+                            "url": "https://degraded.com",
+                            "link_disabled": False,
+                            "last_check": {"timestamp": now.isoformat(), "http_status": 200, "latency_ms": 5000}
+                        },
                         "domain.down": {
                             "status": DomainStatus.DOWN,
                             "url": "https://down.com",
@@ -784,10 +790,11 @@ http.get('http://127.0.0.1:8081/logs/test/example.com.log', (res) => {
         index_file = temp_renderer.output_dir / "index.html"
         content = index_file.read_text()
 
-        # Verify status breakdown appears in output (5 domains, no BOT_DETECTED)
-        assert "5 domains" in content
+        # Verify status breakdown appears in output (6 domains, no BOT_DETECTED)
+        assert "6 domains" in content
         assert "1 UP" in content
         assert "1 PROTECTED" in content
+        assert "1 DEGRADED" in content
         assert "1 DOWN" in content
         assert "1 TIMEOUT" in content
         assert "1 UNKNOWN" in content
@@ -1571,3 +1578,61 @@ http.get('http://127.0.0.1:8081/logs/test/example.com.log', (res) => {
             if len(parsed) > 0:
                 assert 'date' in parsed[0], "Archive link should have 'date' field"
                 assert 'url' in parsed[0], "Archive link should have 'url' field"
+
+
+class TestSummaryCountViews:
+    """Unit tests for _count_views and _counts_label status counting."""
+
+    def test_count_views_counts_degraded_separately(self):
+        renderer = Renderer()
+        views = [
+            {"status": DomainStatus.UP},
+            {"status": DomainStatus.PROTECTED},
+            {"status": DomainStatus.DEGRADED},
+            {"status": DomainStatus.DOWN},
+            {"status": DomainStatus.TIMEOUT},
+            {"status": DomainStatus.UNKNOWN},
+            {"status": DomainStatus.DOWN, "collecting": True},
+        ]
+        counts = renderer._count_views(views)
+        assert counts["total"] == 7
+        assert counts["up"] == 1
+        assert counts["protected"] == 1
+        assert counts["degraded"] == 1
+        assert counts["down"] == 1
+        assert counts["timeout"] == 1
+        assert counts["unknown"] == 1
+        assert counts["collecting"] == 1
+
+    def test_count_views_degraded_is_not_unknown(self):
+        renderer = Renderer()
+        counts = renderer._count_views([{"status": DomainStatus.DEGRADED}])
+        assert counts["degraded"] == 1
+        assert counts["unknown"] == 0
+
+    def test_count_views_unknown_only_for_unknown_status(self):
+        renderer = Renderer()
+        views = [
+            {"status": DomainStatus.UP},
+            {"status": DomainStatus.PROTECTED},
+            {"status": DomainStatus.DEGRADED},
+            {"status": DomainStatus.DOWN},
+            {"status": DomainStatus.TIMEOUT},
+        ]
+        counts = renderer._count_views(views)
+        assert counts["unknown"] == 0
+        counts = renderer._count_views([{"status": DomainStatus.UNKNOWN}])
+        assert counts["unknown"] == 1
+
+    def test_counts_label_includes_degraded(self):
+        renderer = Renderer()
+        counts = renderer._count_views([
+            {"status": DomainStatus.UP},
+            {"status": DomainStatus.DEGRADED},
+            {"status": DomainStatus.UNKNOWN},
+        ])
+        label = renderer._counts_label(counts)
+        assert label.startswith("3 domains")
+        assert "1 UP" in label
+        assert "1 DEGRADED" in label
+        assert "1 UNKNOWN" in label
