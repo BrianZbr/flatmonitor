@@ -4,6 +4,8 @@ FlatMonitor - Main Orchestrator
 Manages queues and the main loop for the monitoring system.
 """
 
+import argparse
+import math
 import os
 import time
 import logging
@@ -23,7 +25,7 @@ from app.models import DomainConfig, Result
 from app.config import ConfigLoader, parse_site_configs
 from app.scheduler import Scheduler
 from app.runner import Runner
-from app.storage import Storage
+from app.storage import Storage, StorageResult
 from app.aggregator import Aggregator
 from app.renderer import Renderer
 from app.storage_backends import create_storage_backend
@@ -44,13 +46,14 @@ class FlatMonitor:
     def __init__(self, config_path: str = "config/domains.yaml",
                  data_dir: str = "data", output_dir: str = "public",
                  worker_count: int = 10, rotation_interval: Optional[int] = None,
-                 health_port: Optional[int] = None):
+                 health_port: Optional[int] = None, once: bool = False):
         self.config_path = config_path
         self.data_dir = data_dir
         self.output_dir = output_dir
         self.worker_count = worker_count
         self._rotation_interval_param = rotation_interval  # Store constructor override
         self._health_port = health_port  # Store health port override
+        self.once = once  # Run every configured domain once, render, and exit
 
         # Queues
         self.job_queue: Queue = Queue()
@@ -82,9 +85,10 @@ class FlatMonitor:
         """Initialize and start the monitoring system."""
         logger.info("Starting FlatMonitor...")
 
-        # Setup signal handlers
-        signal.signal(signal.SIGINT, self._signal_handler)
-        signal.signal(signal.SIGTERM, self._signal_handler)
+        if not self.once:
+            # Setup signal handlers
+            signal.signal(signal.SIGINT, self._signal_handler)
+            signal.signal(signal.SIGTERM, self._signal_handler)
 
         # Load configuration
         self._load_config()
@@ -92,26 +96,43 @@ class FlatMonitor:
         # Initialize health tracking (independent of the health HTTP port)
         self.health_checker = HealthChecker()
 
-        # Start heartbeat pinger if configured - runs without the health port
-        heartbeat_url = self.config_loader.health.heartbeat_url
-        if heartbeat_url:
-            self._heartbeat_pinger = HeartbeatPinger(
-                url=heartbeat_url,
-                interval=self.config_loader.health.heartbeat_interval_seconds,
-                health_checker=self.health_checker,
-            )
-            self._heartbeat_pinger.start()
+        if not self.once:
+            # Start heartbeat pinger if configured - runs without the health port
+            heartbeat_url = self.config_loader.health.heartbeat_url
+            if heartbeat_url:
+                self._heartbeat_pinger = HeartbeatPinger(
+                    url=heartbeat_url,
+                    interval=self.config_loader.health.heartbeat_interval_seconds,
+                    health_checker=self.health_checker,
+                )
+                self._heartbeat_pinger.start()
 
-        # Initialize health server (if port configured)
-        health_port = self._health_port or self._get_health_port_from_env()
-        if health_port:
-            self.health_server = HealthServer(
-                port=health_port,
-                health_checker=self.health_checker,
-            )
-            self.health_server.start()
+            # Initialize health server (if port configured)
+            health_port = self._health_port or self._get_health_port_from_env()
+            if health_port:
+                self.health_server = HealthServer(
+                    port=health_port,
+                    health_checker=self.health_checker,
+                )
+                self.health_server.start()
 
         # Initialize components
+        self._initialize_components()
+
+        if self.once:
+            # Run-once mode: every domain exactly once, render, exit.
+            self._run_once()
+            return
+
+        # Start worker threads
+        self.running = True
+        self._start_workers()
+
+        # Run main loop
+        self._main_loop()
+
+    def _initialize_components(self) -> None:
+        """Initialize storage, aggregation, rendering, and scheduling components."""
         self.storage = Storage(data_dir=self.data_dir, retention_days=self.config_loader.retention_days)
         self.aggregator = Aggregator(
             bucket_minutes=5,
@@ -150,18 +171,12 @@ class FlatMonitor:
             }
         )
 
-        # Initialize scheduler with loaded domains
-        self.scheduler = Scheduler(
-            self.config_loader.domains,
-            bucket_seconds=self.aggregator.bucket_minutes * 60,
-        )
-
-        # Start worker threads
-        self.running = True
-        self._start_workers()
-
-        # Run main loop
-        self._main_loop()
+        if not self.once:
+            # Initialize scheduler with loaded domains
+            self.scheduler = Scheduler(
+                self.config_loader.domains,
+                bucket_seconds=self.aggregator.bucket_minutes * 60,
+            )
 
     def _get_health_port_from_env(self) -> Optional[int]:
         """Get health server port from environment variable."""
@@ -254,51 +269,8 @@ class FlatMonitor:
 
                 # 4. Aggregation & Rendering (Throttled)
                 if new_data and self.renderer.should_rebuild():
-                    logger.info("Rebuilding dashboard...")
-                    # Reload dashboard config to pick up changes without restart
-                    self._reload_dashboard_config()
-                    aggregated = self.aggregator.process_recent_data(
-                        self.storage,
-                        self.config_loader.get_sites()
-                    )
-                    self.renderer.build_static_site(aggregated)
-
-                    # Upload logs if enabled (for R2/S3 backends)
-                    if self.config_loader.storage.upload_logs:
-                        storage_backend = self.renderer.storage
-                        data_path = Path(self.data_dir)
-                        result = storage_backend.upload_logs(data_path)
-                        health_checker = self.health_checker
-                        if result['failed'] > 0:
-                            logger.warning(f"Log upload had {result['failed']} failures out of {result['total']} files")
-                            if health_checker:
-                                health_checker.report_upload_failure(
-                                    f"{result['failed']} log upload failures"
-                                )
-                        else:
-                            if result['uploaded'] == 0 and result['total'] > 0:
-                                logger.warning(f"No logs uploaded (all {result['total']} files skipped or empty)")
-                            else:
-                                logger.info(f"Log upload complete: {result['uploaded']} uploaded, {result['skipped']} skipped, {result['failed']} failed")
-                            if health_checker:
-                                health_checker.report_upload_success()
-
-                    # Upload assets if using cloud storage (R2/S3 backends)
-                    if self.config_loader.storage.type in ('r2', 's3'):
-                        storage_backend = self.renderer.storage
-                        assets_path = Path(self.output_dir) / "assets"
-                        logger.info(f"Uploading assets from {assets_path} (exists: {assets_path.exists()})")
-                        storage_backend.upload_assets(assets_path)
-
-                        static_path = Path(self.output_dir) / "static"
-                        logger.info(f"Uploading static files from {static_path} (exists: {static_path.exists()})")
-                        storage_backend.upload_static(static_path)
-
-                        # Upload user-configured static files from public/ root
-                        self._upload_static_files(storage_backend)
-
+                    self._rebuild_dashboard()
                     new_data = False
-                    logger.info("Dashboard rebuilt")
 
                 # Sleep to prevent busy-waiting
                 time.sleep(1)
@@ -309,6 +281,113 @@ class FlatMonitor:
 
         # Shutdown
         self._shutdown()
+
+    def _run_once(self) -> None:
+        """Check every configured domain exactly once, render, and return.
+
+        Domains run concurrently through the existing worker pool (bounded by
+        worker_count). Each domain gets exactly one job regardless of its
+        configured interval. This method waits for every result, writes logs,
+        and forces a full dashboard render past the rebuild throttle.
+        """
+        domains = self.config_loader.domains
+        logger.info(f"Run-once mode: checking {len(domains)} domains once")
+
+        self.running = True
+        self._start_workers()
+        try:
+            for domain in domains:
+                self.job_queue.put(domain)
+
+            expected = len(domains)
+            received = 0
+            write_failures = 0
+            deadline = time.monotonic() + self._once_wait_seconds(domains)
+
+            while received < expected:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise TimeoutError(
+                        f"Run-once timed out waiting for results "
+                        f"({received}/{expected} received)"
+                    )
+                try:
+                    result = self.results_queue.get(timeout=min(1.0, remaining))
+                except Empty:
+                    continue
+                status = self.storage.append_csv(result, health_checker=self.health_checker)
+                if status == StorageResult.FAILURE:
+                    write_failures += 1
+                received += 1
+                self.results_queue.task_done()
+        finally:
+            self.running = False
+            for worker in self.workers:
+                worker.join(timeout=5.0)
+            self.workers = []
+
+        if write_failures:
+            raise RuntimeError(f"Failed to persist {write_failures} check result(s)")
+
+        self._check_rotation()
+        # Force a full render: bypass the main loop's should_rebuild throttle.
+        self._rebuild_dashboard()
+
+    def _once_wait_seconds(self, domains: list) -> float:
+        """Upper bound on how long run-once waits for all checks to finish."""
+        if not domains:
+            return 30.0
+        max_timeout = max(float(getattr(d, "timeout", 10) or 10) for d in domains)
+        batches = math.ceil(len(domains) / max(1, self.worker_count))
+        # Each check may take its HTTP timeout plus up to 10s for cert lookup.
+        return batches * (max_timeout + 10.0) + 30.0
+
+    def _rebuild_dashboard(self) -> None:
+        """Aggregate logs, render the dashboard, and upload logs/assets."""
+        logger.info("Rebuilding dashboard...")
+        # Reload dashboard config to pick up changes without restart
+        self._reload_dashboard_config()
+        aggregated = self.aggregator.process_recent_data(
+            self.storage,
+            self.config_loader.get_sites()
+        )
+        self.renderer.build_static_site(aggregated)
+
+        # Upload logs if enabled (for R2/S3 backends)
+        if self.config_loader.storage.upload_logs:
+            storage_backend = self.renderer.storage
+            data_path = Path(self.data_dir)
+            result = storage_backend.upload_logs(data_path)
+            health_checker = self.health_checker
+            if result['failed'] > 0:
+                logger.warning(f"Log upload had {result['failed']} failures out of {result['total']} files")
+                if health_checker:
+                    health_checker.report_upload_failure(
+                        f"{result['failed']} log upload failures"
+                    )
+            else:
+                if result['uploaded'] == 0 and result['total'] > 0:
+                    logger.warning(f"No logs uploaded (all {result['total']} files skipped or empty)")
+                else:
+                    logger.info(f"Log upload complete: {result['uploaded']} uploaded, {result['skipped']} skipped, {result['failed']} failed")
+                if health_checker:
+                    health_checker.report_upload_success()
+
+        # Upload assets if using cloud storage (R2/S3 backends)
+        if self.config_loader.storage.type in ('r2', 's3'):
+            storage_backend = self.renderer.storage
+            assets_path = Path(self.output_dir) / "assets"
+            logger.info(f"Uploading assets from {assets_path} (exists: {assets_path.exists()})")
+            storage_backend.upload_assets(assets_path)
+
+            static_path = Path(self.output_dir) / "static"
+            logger.info(f"Uploading static files from {static_path} (exists: {static_path.exists()})")
+            storage_backend.upload_static(static_path)
+
+            # Upload user-configured static files from public/ root
+            self._upload_static_files(storage_backend)
+
+        logger.info("Dashboard rebuilt")
 
     def _upload_static_files(self, storage_backend) -> None:
         """Upload user-configured static files (e.g., dmca.html) from public/ root."""
@@ -456,8 +535,25 @@ class FlatMonitor:
         sys.exit(0)
 
 
-def main():
-    """Entry point for FlatMonitor."""
+def parse_args(argv=None):
+    """Parse command line arguments."""
+    parser = argparse.ArgumentParser(description="FlatMonitor - HTTP health monitoring")
+    parser.add_argument(
+        '--once',
+        action='store_true',
+        help='Check every configured domain once, build the dashboard, and exit',
+    )
+    return parser.parse_args(argv)
+
+
+def main(argv=None) -> int:
+    """Entry point for FlatMonitor.
+
+    Exit codes:
+      0  Daemon mode stopped normally, or --once completed (even with DOWN domains).
+      1  --once failed due to a configuration or internal error.
+    """
+    args = parse_args(argv)
     load_dotenv()
     config_path = os.environ.get('FLATMONITOR_CONFIG', 'config/domains.yaml')
     data_dir = os.environ.get('FLATMONITOR_DATA_DIR', 'data')
@@ -467,10 +563,20 @@ def main():
         config_path=config_path,
         data_dir=data_dir,
         output_dir=output_dir,
-        worker_count=workers
+        worker_count=workers,
+        once=args.once,
     )
+    if args.once:
+        try:
+            monitor.start()
+        except Exception as e:
+            logger.error(f"Run-once failed: {e}")
+            logger.debug(traceback.format_exc())
+            return 1
+        return 0
     monitor.start()
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

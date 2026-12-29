@@ -38,6 +38,10 @@ domains:
 # Start monitoring (foreground)
 python -m app.main
 
+# Check every domain once, build the dashboard, and exit (0 on completion,
+# even with DOWN domains; 1 on config/internal error)
+python -m app.main --once
+
 # Or run in background
 python -m app.main &
 

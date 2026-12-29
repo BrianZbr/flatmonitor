@@ -31,9 +31,26 @@ cp config/domains.yaml.example config/domains.yaml
 # Run
 python -m app.main
 
+# Run every configured check once, rebuild the dashboard, and exit
+python -m app.main --once
+
 # View dashboard at public/index.html
 python -m http.server 8080 --directory public/
 ```
+
+## Run-Once Mode
+
+`python -m app.main --once` checks every configured domain exactly once,
+regardless of each domain's `interval_seconds`, writes the results, forces a
+full dashboard render (bypassing the `build_interval_seconds` rebuild
+throttle), and exits. The health server and heartbeat pinger are not started.
+
+Exit codes:
+
+- `0` — all checks completed and the dashboard was written, even if some
+  domains are DOWN, TIMEOUT, or DEGRADED.
+- `1` — configuration or internal error (for example a missing/invalid config
+  file, a failed log write, a timeout waiting for results, or a render error).
 
 ## Documentation
 
