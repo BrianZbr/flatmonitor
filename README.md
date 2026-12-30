@@ -45,6 +45,21 @@ regardless of each domain's `interval_seconds`, writes the results, forces a
 full dashboard render (bypassing the `build_interval_seconds` rebuild
 throttle), and exits. The health server and heartbeat pinger are not started.
 
+### Running from cron
+
+`--once` works well under cron or a systemd timer, regenerating the static
+dashboard on each run:
+
+```cron
+*/5 * * * * cd /path/to/flatmonitor && .venv/bin/python -m app.main --once
+```
+
+Keep the `data/` directory persistent between runs. Status classification
+needs a few checks of history per domain, so on a cold start the dashboard
+shows COLLECTING/UNKNOWN until roughly three runs have accumulated. If each
+run starts with an empty `data/` (for example in an ephemeral container), it
+will never get past that state.
+
 Exit codes:
 
 - `0` — all checks completed and the dashboard was written, even if some
