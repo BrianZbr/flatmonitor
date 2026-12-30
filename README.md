@@ -31,9 +31,41 @@ cp config/domains.yaml.example config/domains.yaml
 # Run
 python -m app.main
 
+# Run every configured check once, rebuild the dashboard, and exit
+python -m app.main --once
+
 # View dashboard at public/index.html
 python -m http.server 8080 --directory public/
 ```
+
+## Run-Once Mode
+
+`python -m app.main --once` checks every configured domain exactly once,
+regardless of each domain's `interval_seconds`, writes the results, forces a
+full dashboard render (bypassing the `build_interval_seconds` rebuild
+throttle), and exits. The health server and heartbeat pinger are not started.
+
+### Running from cron
+
+`--once` works well under cron or a systemd timer, regenerating the static
+dashboard on each run:
+
+```cron
+*/5 * * * * cd /path/to/flatmonitor && .venv/bin/python -m app.main --once
+```
+
+Keep the `data/` directory persistent between runs. Status classification
+needs a few checks of history per domain, so on a cold start the dashboard
+shows COLLECTING/UNKNOWN until roughly three runs have accumulated. If each
+run starts with an empty `data/` (for example in an ephemeral container), it
+will never get past that state.
+
+Exit codes:
+
+- `0` — all checks completed and the dashboard was written, even if some
+  domains are DOWN, TIMEOUT, or DEGRADED.
+- `1` — configuration or internal error (for example a missing/invalid config
+  file, a failed log write, a timeout waiting for results, or a render error).
 
 ## Documentation
 
